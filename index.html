@@ -1,0 +1,784 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#059669" />
+  <title>パントリー在庫管理（PWA + カメラ + Supabase）</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- リアルタイムバーコード読み取り -->
+  <script src="https://unpkg.com/html5-qrcode"></script>
+  <!-- Supabase JSクライアント -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    body { font-family: 'Hiragino Kaku Gothic ProN', 'Yu Gothic', system-ui, sans-serif; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen pb-20">
+
+  <!-- ヘッダー -->
+  <header class="sticky top-0 z-30 bg-white border-b border-slate-200 px-4 py-3 flex items-center justify-between">
+    <div class="flex items-center gap-2">
+      <span class="text-xl">🥫</span>
+      <h1 class="font-bold text-slate-900 text-base">パントリー在庫管理</h1>
+    </div>
+    <button onclick="openSettingsModal()" id="db-status-badge" class="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-slate-200 text-slate-700 hover:opacity-80 transition">
+      💻 ローカル
+    </button>
+  </header>
+
+  <!-- トースト -->
+  <div id="toast" class="hidden fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl shadow-lg text-xs font-semibold text-white whitespace-nowrap"></div>
+
+  <!-- メインコンテンツ -->
+  <main class="max-w-lg mx-auto p-4 space-y-4">
+
+    <!-- 1. 在庫一覧 -->
+    <section id="tab-inventory" class="tab-content space-y-3">
+      <input type="text" id="search-input" placeholder="🔍 品名・JANコードで検索" class="w-full px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+      <div id="inventory-list" class="space-y-2.5"></div>
+    </section>
+
+    <!-- 2. 入庫（登録） -->
+    <section id="tab-inbound" class="tab-content hidden space-y-4">
+      <h2 class="text-lg font-bold text-slate-900">📥 入庫（登録）</h2>
+      <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 space-y-4">
+        <button type="button" onclick="openScanner('inbound')" class="w-full py-3 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-semibold text-sm flex items-center justify-center gap-2 transition">
+          <span>📷</span><span>カメラでリアルタイム読み取り</span>
+        </button>
+
+        <form id="inbound-form" class="space-y-3">
+          <div>
+            <label class="block text-xs font-medium text-slate-600 mb-1">JANコード</label>
+            <input type="text" id="in-jan" required placeholder="4902105281772" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-600 mb-1">品名</label>
+            <input type="text" id="in-name" required placeholder="例: シャンプー" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-medium text-slate-600 mb-1">入庫個数</label>
+              <input type="number" id="in-qty" min="1" value="1" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-slate-600 mb-1">入庫日</label>
+              <input type="date" id="in-date" required class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+            </div>
+          </div>
+          <button type="submit" class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm shadow-sm transition">
+            ✅ 入庫登録する
+          </button>
+        </form>
+      </div>
+    </section>
+
+    <!-- 3. 出庫（取り出し） -->
+    <section id="tab-outbound" class="tab-content hidden space-y-4">
+      <h2 class="text-lg font-bold text-slate-900">📤 出庫（取り出し）</h2>
+      <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 space-y-4">
+        <button type="button" onclick="openScanner('outbound')" class="w-full py-3 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-semibold text-sm flex items-center justify-center gap-2 transition">
+          <span>📷</span><span>カメラでリアルタイム読み取り</span>
+        </button>
+
+        <form id="outbound-form" class="space-y-3">
+          <div>
+            <label class="block text-xs font-medium text-slate-600 mb-1">JANコード</label>
+            <input type="text" id="out-jan" required placeholder="4902105281772" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+            <p id="out-info" class="text-xs mt-1"></p>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-medium text-slate-600 mb-1">取り出す個数</label>
+              <input type="number" id="out-qty" min="1" value="1" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-slate-600 mb-1">出庫日</label>
+              <input type="date" id="out-date" required class="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+            </div>
+          </div>
+          <button type="submit" class="w-full py-3 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold text-sm shadow-sm transition">
+            📤 出庫（在庫から差し引く）
+          </button>
+        </form>
+      </div>
+    </section>
+
+    <!-- 4. 買い物リスト -->
+    <section id="tab-shopping" class="tab-content hidden space-y-4">
+      <h2 class="text-lg font-bold text-slate-900">🛒 買い物リスト</h2>
+      <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 space-y-2">
+        <p class="text-xs font-bold text-slate-600">在庫少の商品（自動）</p>
+        <div id="low-stock-list" class="text-sm"></div>
+      </div>
+      <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 space-y-3">
+        <p class="text-xs font-bold text-slate-600">買い物メモ</p>
+        <form id="memo-form" class="flex gap-2">
+          <input type="text" id="memo-input" required placeholder="買いたいもの（例: 牛乳）" class="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-sm" />
+          <button type="submit" class="px-4 py-2 rounded-xl bg-slate-800 text-white text-sm font-medium">追加</button>
+        </form>
+        <ul id="memo-list" class="divide-y divide-slate-100"></ul>
+      </div>
+    </section>
+
+    <!-- 5. 履歴 -->
+    <section id="tab-history" class="tab-content hidden space-y-4">
+      <h2 class="text-lg font-bold text-slate-900">📊 入出庫履歴</h2>
+      <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 space-y-2">
+        <p class="text-xs font-bold text-emerald-700">📥 入庫履歴</p>
+        <ul id="inbound-history" class="divide-y divide-slate-100 text-xs"></ul>
+      </div>
+      <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 space-y-2">
+        <p class="text-xs font-bold text-orange-600">📤 出庫履歴</p>
+        <ul id="outbound-history" class="divide-y divide-slate-100 text-xs"></ul>
+      </div>
+    </section>
+  </main>
+
+  <!-- 下部ナビゲーション -->
+  <nav class="fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200 grid grid-cols-5 h-16">
+    <button data-tab="inventory" class="nav-btn flex flex-col items-center justify-center text-xs font-semibold text-emerald-600">
+      <span class="text-lg">📦</span><span>在庫</span>
+    </button>
+    <button data-tab="inbound" class="nav-btn flex flex-col items-center justify-center text-xs text-slate-500">
+      <span class="text-lg">📥</span><span>入庫</span>
+    </button>
+    <button data-tab="outbound" class="nav-btn flex flex-col items-center justify-center text-xs text-slate-500">
+      <span class="text-lg">📤</span><span>出庫</span>
+    </button>
+    <button data-tab="shopping" class="nav-btn flex flex-col items-center justify-center text-xs text-slate-500">
+      <span class="text-lg">🛒</span><span>買い物</span>
+    </button>
+    <button data-tab="history" class="nav-btn flex flex-col items-center justify-center text-xs text-slate-500">
+      <span class="text-lg">📊</span><span>履歴</span>
+    </button>
+  </nav>
+
+  <!-- 数量調整モーダル（品名単位：複数JANコード個別調整対応） -->
+  <div id="adjust-modal" class="hidden fixed inset-0 z-40 bg-black/50 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl w-full max-w-sm p-5 space-y-4 max-h-[85vh] flex flex-col">
+      <div class="flex items-center justify-between border-b border-slate-100 pb-2">
+        <h3 class="font-bold text-base">✏️ 数量調整</h3>
+        <span id="adj-total-badge" class="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700"></span>
+      </div>
+      <div class="text-sm">
+        <p id="adj-name" class="font-bold text-slate-900 text-base"></p>
+        <p class="text-xs text-slate-500 mt-0.5">JANコードごとに個数を調整できます。</p>
+      </div>
+
+      <!-- JANコード別の数量調整リスト -->
+      <div id="adj-jan-list" class="space-y-2 overflow-y-auto pr-1 flex-1 min-h-[60px]"></div>
+
+      <!-- 品名共通の基準在庫・自動表示OFF設定 -->
+      <div class="bg-amber-50 rounded-xl p-3 border border-amber-100 space-y-2">
+        <label for="adj-min-input" class="block text-xs font-semibold text-amber-800">基準在庫（品名全体の合計）</label>
+        <div class="flex items-center gap-2">
+          <input type="number" id="adj-min-input" min="0" class="w-20 text-center text-sm font-bold py-1.5 rounded-lg border border-amber-300 bg-white disabled:opacity-40" />
+          <span class="text-xs text-amber-700">個以下で買い物リストへ</span>
+        </div>
+        <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-1">
+          <input type="checkbox" id="adj-ignore-auto" onchange="toggleIgnoreAuto()" class="w-4 h-4 rounded text-emerald-600" />
+          <span>買い物リストに自動表示しない（通知OFF）</span>
+        </label>
+      </div>
+      <div class="flex justify-end gap-2 pt-1">
+        <button type="button" onclick="closeAdjust()" class="px-4 py-2 rounded-xl border border-slate-300 text-sm">キャンセル</button>
+        <button type="button" onclick="saveAdjust()" class="px-5 py-2 rounded-xl bg-emerald-600 text-white text-sm font-semibold">すべて保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- リアルタイムカメラ読み取りモーダル -->
+  <div id="scanner-modal" onclick="if(event.target === this) closeScanner()" class="hidden fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl w-full max-w-sm p-4 space-y-3">
+      <div class="flex items-center justify-between">
+        <h3 class="font-bold text-sm">📷 バーコードをかざしてください</h3>
+        <button type="button" onclick="closeScanner()" aria-label="閉じる" class="w-9 h-9 rounded-full flex items-center justify-center text-slate-500 hover:bg-slate-100 text-2xl leading-none">&times;</button>
+      </div>
+      <div id="qr-reader" class="w-full overflow-hidden rounded-xl bg-black min-h-[200px]"></div>
+      <p id="scanner-status" class="text-xs text-slate-500 text-center">カメラを起動中...</p>
+      <div class="border-t border-slate-100 pt-2">
+        <p class="text-[11px] text-slate-400 mb-1.5 text-center">プレビュー用（カメラがない場合）</p>
+        <div class="flex justify-center gap-2">
+          <button type="button" onclick="simulateBarcode('4902105281772')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 text-xs">🍜 カップ麺</button>
+          <button type="button" onclick="simulateBarcode('4902757137403')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 text-xs">🍪 ちびさく</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Supabase 接続設定モーダル -->
+  <div id="settings-modal" class="hidden fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl w-full max-w-sm p-5 space-y-3">
+      <h3 class="font-bold text-base">⚡ Supabase 接続設定</h3>
+      <p class="text-xs text-slate-500">入力して保存すると、家族や複数端末とクラウド同期します（端末内に保存されます）。</p>
+      <input type="text" id="cfg-url" placeholder="Project URL (https://xxx.supabase.co)" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs" />
+      <input type="password" id="cfg-key" placeholder="anon public key" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs" />
+      <div class="flex items-center justify-between pt-1">
+        <button type="button" onclick="disconnectSupabase()" class="text-xs text-slate-500 hover:text-red-600 underline">ローカルに戻す</button>
+        <div class="flex gap-2">
+          <button type="button" onclick="closeSettingsModal()" class="px-4 py-2 rounded-xl border border-slate-300 text-xs">閉じる</button>
+          <button type="button" onclick="saveSupabaseConfig()" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold">接続して保存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const todayIso = new Date().toISOString().split('T')[0];
+    document.getElementById('in-date').value = todayIso;
+    document.getElementById('out-date').value = todayIso;
+
+    let sbClient = null;
+    let html5Qr = null;
+    let scanMode = 'inbound';
+    let adjustTargetName = null;
+    let adjustDraftList = []; // { JAN_CODE, KOSUU }
+    let adjustDeletedJans = []; // 在庫0で✕削除されたJANコード一覧
+
+    // ローカル動作確認用の初期サンプルデータ
+    const state = {
+      products: [
+        { JAN_CODE: "4902105281772", HINMEI: "カップ麺", KOSUU: 1, MIN_KOSUU: 0, UPDATED_AT: "2024/10/13 12:00" },
+        { JAN_CODE: "4902885011286", HINMEI: "カップ麺", KOSUU: 1, MIN_KOSUU: 0, UPDATED_AT: "2024/10/13 12:00" },
+        { JAN_CODE: "4902105286326", HINMEI: "カップ麺", KOSUU: 1, MIN_KOSUU: 0, UPDATED_AT: "2024/10/13 12:00" },
+        { JAN_CODE: "4902757137403", HINMEI: "ちびさく", KOSUU: 1, MIN_KOSUU: 0, UPDATED_AT: "2024/10/13 12:00" },
+        { JAN_CODE: "4901422153205", HINMEI: "サランラップ", KOSUU: 1, MIN_KOSUU: 0, UPDATED_AT: "2024/10/13 12:00" },
+        { JAN_CODE: "4589998964793", HINMEI: "アルミホイル", KOSUU: 1, MIN_KOSUU: 0, UPDATED_AT: "2024/10/13 12:00" },
+      ],
+      inbound: [
+        { ID: 1, DATE: "2024/10/13", JAN_CODE: "4902105281772", HINMEI: "カップ麺", KOSUU: 1 },
+        { ID: 2, DATE: "2024/10/13", JAN_CODE: "4902885011286", HINMEI: "カップ麺", KOSUU: 1 },
+      ],
+      outbound: [],
+      memos: [
+        { ID: 1, ITEM_NAME: "牛乳", KOSUU: 1, NOTE: "", IS_DONE: 0, CREATED_AT: "2024/10/13" }
+      ]
+    };
+
+    function nowStr() {
+      return new Date().toLocaleString('ja-JP', {
+        year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit'
+      });
+    }
+
+    function showToast(msg, type = 'success') {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.className = `fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl shadow-lg text-xs font-semibold text-white whitespace-nowrap ${type === 'error' ? 'bg-red-600' : 'bg-emerald-600'}`;
+      t.classList.remove('hidden');
+      setTimeout(() => t.classList.add('hidden'), 2800);
+    }
+
+    function escapeJs(str) {
+      return String(str).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    }
+
+    // ------------------------------------------
+    // Supabase 接続設定
+    // ------------------------------------------
+    function refreshDbBadge() {
+      const badge = document.getElementById('db-status-badge');
+      if (sbClient) {
+        badge.textContent = '⚡ Supabase';
+        badge.className = 'text-[11px] font-semibold px-2.5 py-1 rounded-full bg-emerald-600 text-white hover:opacity-90 transition';
+      } else {
+        badge.textContent = '💻 ローカル';
+        badge.className = 'text-[11px] font-semibold px-2.5 py-1 rounded-full bg-slate-200 text-slate-700 hover:opacity-80 transition';
+      }
+    }
+
+    window.openSettingsModal = () => {
+      document.getElementById('settings-modal').classList.remove('hidden');
+    };
+    window.closeSettingsModal = () => {
+      document.getElementById('settings-modal').classList.add('hidden');
+    };
+
+    window.disconnectSupabase = () => {
+      sbClient = null;
+      refreshDbBadge();
+      closeSettingsModal();
+      renderAll();
+      showToast('ローカルモードに切り替えました');
+    };
+
+    window.saveSupabaseConfig = async () => {
+      const url = document.getElementById('cfg-url').value.trim();
+      const key = document.getElementById('cfg-key').value.trim();
+      if (!url || !key) {
+        showToast('URLとキーを入力してください', 'error');
+        return;
+      }
+      try {
+        const client = window.supabase.createClient(url, key);
+        const { error } = await client.from('products').select('JAN_CODE').limit(1);
+        if (error) throw error;
+        sbClient = client;
+        refreshDbBadge();
+        closeSettingsModal();
+        await syncFromSupabase();
+        showToast('Supabaseに接続しました！');
+      } catch (e) {
+        showToast('接続に失敗しました: ' + (e.message || e), 'error');
+      }
+    };
+
+    async function syncFromSupabase() {
+      if (!sbClient) return;
+      try {
+        const [pRes, inRes, outRes, mRes] = await Promise.all([
+          sbClient.from('products').select('*'),
+          sbClient.from('inbound').select('*'),
+          sbClient.from('outbound').select('*'),
+          sbClient.from('shopping_memo').select('*'),
+        ]);
+        if (pRes.data) state.products = pRes.data;
+        if (inRes.data) state.inbound = inRes.data.sort((a, b) => (b.ID || 0) - (a.ID || 0));
+        if (outRes.data) state.outbound = outRes.data.sort((a, b) => (b.ID || 0) - (a.ID || 0));
+        if (mRes.data) state.memos = mRes.data.sort((a, b) => (a.IS_DONE || 0) - (b.IS_DONE || 0) || (b.ID || 0) - (a.ID || 0));
+        renderAll();
+      } catch (e) {
+        showToast('同期エラー: ' + (e.message || e), 'error');
+      }
+    }
+
+    // ------------------------------------------
+    // タブ切り替え
+    // ------------------------------------------
+    document.querySelectorAll('.nav-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const tab = btn.dataset.tab;
+        document.querySelectorAll('.tab-content').forEach(sec => sec.classList.add('hidden'));
+        document.getElementById(`tab-${tab}`).classList.remove('hidden');
+        document.querySelectorAll('.nav-btn').forEach(b => {
+          b.className = 'nav-btn flex flex-col items-center justify-center text-xs text-slate-500';
+        });
+        btn.className = 'nav-btn flex flex-col items-center justify-center text-xs font-semibold text-emerald-600';
+      });
+    });
+
+    // ------------------------------------------
+    // 全体描画（品名ユニーク集計）
+    // ------------------------------------------
+    function groupProductsByName(list) {
+      const map = new Map();
+      list.forEach(p => {
+        const name = String(p.HINMEI || '');
+        const pMin = Number(p.MIN_KOSUU ?? 0);
+        if (!map.has(name)) {
+          map.set(name, {
+            HINMEI: name,
+            TOTAL_QTY: 0,
+            MIN_KOSUU: pMin,
+            ITEMS: []
+          });
+        }
+        const g = map.get(name);
+        g.TOTAL_QTY += Number(p.KOSUU || 0);
+        if (pMin < 0 || g.MIN_KOSUU < 0) {
+          g.MIN_KOSUU = -1;
+        } else {
+          g.MIN_KOSUU = Math.max(g.MIN_KOSUU, pMin);
+        }
+        g.ITEMS.push(p);
+      });
+      return Array.from(map.values()).sort((a, b) => a.HINMEI.localeCompare(b.HINMEI, 'ja'));
+    }
+
+    function renderAll() {
+      // 1. 在庫一覧（品名ユニーク）
+      const q = document.getElementById('search-input').value.trim().toLowerCase();
+      const filtered = state.products.filter(p =>
+        String(p.HINMEI || '').toLowerCase().includes(q) || String(p.JAN_CODE || '').includes(q)
+      );
+      const grouped = groupProductsByName(filtered);
+      const invList = document.getElementById('inventory-list');
+      if (grouped.length === 0) {
+        invList.innerHTML = `<div class="bg-white rounded-2xl p-6 text-center text-sm text-slate-400 border border-slate-200">該当する商品がありません</div>`;
+      } else {
+        invList.innerHTML = grouped.map(g => {
+          const isIgnored = g.MIN_KOSUU < 0;
+          const isLow = !isIgnored && g.TOTAL_QTY <= g.MIN_KOSUU;
+          const janLabel = g.ITEMS.length > 1 ? `JAN: ${g.ITEMS.length}種類` : g.ITEMS[0].JAN_CODE;
+          const minBadge = isIgnored ? '自動通知: OFF' : `基準: ${g.MIN_KOSUU}以下`;
+          return `
+            <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200 flex items-center justify-between gap-3">
+              <div class="min-w-0 flex-1">
+                <p class="font-bold text-slate-900 truncate">${g.HINMEI}</p>
+                <p class="text-[11px] font-mono text-slate-500 mt-0.5">${janLabel}</p>
+                <p class="text-sm font-bold mt-1 ${isLow ? 'text-red-600' : 'text-emerald-700'}">
+                  在庫: ${g.TOTAL_QTY} 個 <span class="text-xs font-normal text-slate-500">(${minBadge})</span>
+                </p>
+              </div>
+              <button type="button" onclick="openAdjustByName('${escapeJs(g.HINMEI)}')" class="px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-emerald-50 hover:border-emerald-300 text-xs font-semibold text-slate-700 shrink-0 transition">
+                数量調整
+              </button>
+            </div>
+          `;
+        }).join('');
+      }
+
+      // 2. 買い物リスト（在庫少自動）
+      const allGrouped = groupProductsByName(state.products);
+      const lowItems = allGrouped.filter(g => g.MIN_KOSUU >= 0 && g.TOTAL_QTY <= g.MIN_KOSUU);
+      const lowEl = document.getElementById('low-stock-list');
+      if (lowItems.length === 0) {
+        lowEl.innerHTML = `<p class="text-xs text-emerald-700 bg-emerald-50 rounded-xl p-3">現在、補充が必要な在庫切れ商品はありません 🎉</p>`;
+      } else {
+        lowEl.innerHTML = `<ul class="divide-y divide-slate-100">` + lowItems.map(g => {
+          const alreadyInMemo = state.memos.some(m => !m.IS_DONE && String(m.ITEM_NAME) === g.HINMEI);
+          const addBtn = alreadyInMemo
+            ? `<span class="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-400 shrink-0">追加済</span>`
+            : `<button type="button" onclick="copyLowToMemo('${escapeJs(g.HINMEI)}')" class="text-[11px] font-semibold px-2.5 py-1 rounded-lg border border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 shrink-0 transition">＋ メモに追加</button>`;
+          return `
+            <li class="py-2 flex items-center justify-between gap-2">
+              <div class="min-w-0 flex-1">
+                <p class="font-semibold text-slate-800 truncate">${g.HINMEI}</p>
+                <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-red-100 text-red-700 inline-block mt-0.5">残り ${g.TOTAL_QTY} 個 / 基準 ${g.MIN_KOSUU}</span>
+              </div>
+              ${addBtn}
+            </li>
+          `;
+        }).join('') + `</ul>`;
+      }
+
+      // 3. 買い物メモ
+      document.getElementById('memo-list').innerHTML = state.memos.map(m => {
+        const done = Boolean(m.IS_DONE);
+        return `
+          <li class="py-2.5 flex items-center justify-between gap-2">
+            <label class="flex items-center gap-2 cursor-pointer flex-1">
+              <input type="checkbox" ${done ? 'checked' : ''} onchange="toggleMemo(${m.ID})" class="w-4 h-4 rounded text-emerald-600" />
+              <span class="text-sm ${done ? 'line-through text-slate-400' : 'text-slate-800'}">${m.ITEM_NAME} × ${m.KOSUU || 1}</span>
+            </label>
+            <button type="button" onclick="deleteMemo(${m.ID})" class="text-xs text-red-500 hover:underline px-2 py-1">削除</button>
+          </li>
+        `;
+      }).join('');
+
+      // 4. 入出庫履歴
+      const inEl = document.getElementById('inbound-history');
+      inEl.innerHTML = state.inbound.length === 0
+        ? `<li class="py-2 text-slate-400">履歴なし</li>`
+        : state.inbound.slice(0, 20).map(r => `
+            <li class="py-2 flex items-center justify-between">
+              <div><p class="font-semibold text-slate-800">${r.HINMEI}</p><p class="text-[10px] text-slate-400 font-mono">${r.DATE} / ${r.JAN_CODE}</p></div>
+              <span class="font-bold text-emerald-600">+${r.KOSUU}</span>
+            </li>
+          `).join('');
+
+      const outEl = document.getElementById('outbound-history');
+      outEl.innerHTML = state.outbound.length === 0
+        ? `<li class="py-2 text-slate-400">履歴なし</li>`
+        : state.outbound.slice(0, 20).map(r => `
+            <li class="py-2 flex items-center justify-between">
+              <div><p class="font-semibold text-slate-800">${r.HINMEI}</p><p class="text-[10px] text-slate-400 font-mono">${r.DATE} / ${r.JAN_CODE}</p></div>
+              <span class="font-bold text-orange-600">-${r.KOSUU}</span>
+            </li>
+          `).join('');
+    }
+
+    document.getElementById('search-input').addEventListener('input', renderAll);
+
+    // ------------------------------------------
+    // 数量調整モーダル
+    // ------------------------------------------
+    function renderAdjustJanList() {
+      const total = adjustDraftList.reduce((sum, x) => sum + Number(x.KOSUU || 0), 0);
+      document.getElementById('adj-total-badge').textContent = `合計: ${total} 個`;
+      if (adjustDraftList.length === 0) {
+        document.getElementById('adj-jan-list').innerHTML = `<p class="text-xs text-slate-400 text-center py-3">表示対象のJANコードはありません（保存すると反映されます）</p>`;
+        return;
+      }
+      document.getElementById('adj-jan-list').innerHTML = adjustDraftList.map((item, idx) => {
+        const isZero = Number(item.KOSUU || 0) === 0;
+        const removeBtn = isZero
+          ? `<button type="button" onclick="removeZeroJan(${idx})" title="在庫0のJANコードを非表示にする" class="w-7 h-7 rounded-full text-red-500 hover:bg-red-50 font-bold text-sm flex items-center justify-center shrink-0">✕</button>`
+          : `<span class="w-7 h-7 shrink-0"></span>`;
+        return `
+          <div class="bg-slate-50 rounded-xl p-2.5 flex items-center justify-between gap-2 border border-slate-100">
+            <div class="min-w-0 flex items-center gap-1.5">
+              ${removeBtn}
+              <p class="text-[11px] font-mono text-slate-600 truncate">${item.JAN_CODE}</p>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" onclick="stepJanAdjust(${idx}, -1)" class="w-8 h-8 rounded-lg border border-slate-300 bg-white text-sm font-bold flex items-center justify-center">−</button>
+              <input type="number" min="0" value="${item.KOSUU}" onchange="setJanAdjust(${idx}, this.value)" class="w-12 text-center text-sm font-bold py-1 rounded-lg border border-slate-300 bg-white" />
+              <button type="button" onclick="stepJanAdjust(${idx}, 1)" class="w-8 h-8 rounded-lg border border-slate-300 bg-white text-sm font-bold flex items-center justify-center">＋</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    window.stepJanAdjust = (idx, delta) => {
+      if (!adjustDraftList[idx]) return;
+      adjustDraftList[idx].KOSUU = Math.max(0, Number(adjustDraftList[idx].KOSUU || 0) + delta);
+      renderAdjustJanList();
+    };
+
+    window.setJanAdjust = (idx, val) => {
+      if (!adjustDraftList[idx]) return;
+      adjustDraftList[idx].KOSUU = Math.max(0, parseInt(val, 10) || 0);
+      renderAdjustJanList();
+    };
+
+    window.removeZeroJan = (idx) => {
+      const target = adjustDraftList[idx];
+      if (!target || Number(target.KOSUU || 0) > 0) return;
+      adjustDeletedJans.push(target.JAN_CODE);
+      adjustDraftList.splice(idx, 1);
+      renderAdjustJanList();
+    };
+
+    window.toggleIgnoreAuto = () => {
+      const checked = document.getElementById('adj-ignore-auto').checked;
+      document.getElementById('adj-min-input').disabled = checked;
+    };
+
+    window.openAdjustByName = (hinmei) => {
+      const targets = state.products.filter(x => String(x.HINMEI) === hinmei);
+      if (targets.length === 0) return;
+      adjustTargetName = hinmei;
+      adjustDraftList = targets.map(t => ({ JAN_CODE: t.JAN_CODE, KOSUU: Number(t.KOSUU || 0) }));
+      adjustDeletedJans = [];
+
+      let minVal = 0;
+      let isIgnored = false;
+      targets.forEach(t => {
+        const m = Number(t.MIN_KOSUU ?? 0);
+        if (m < 0) isIgnored = true;
+        else minVal = Math.max(minVal, m);
+      });
+
+      document.getElementById('adj-name').textContent = hinmei;
+      document.getElementById('adj-min-input').value = isIgnored ? 0 : minVal;
+      document.getElementById('adj-ignore-auto').checked = isIgnored;
+      document.getElementById('adj-min-input').disabled = isIgnored;
+      renderAdjustJanList();
+      document.getElementById('adjust-modal').classList.remove('hidden');
+    };
+
+    window.closeAdjust = () => {
+      document.getElementById('adjust-modal').classList.add('hidden');
+    };
+
+    window.saveAdjust = async () => {
+      const isIgnored = document.getElementById('adj-ignore-auto').checked;
+      const nextMinQty = isIgnored ? -1 : Math.max(0, parseInt(document.getElementById('adj-min-input').value, 10) || 0);
+      const updatedAt = nowStr();
+
+      // 在庫0で✕削除されたJANコードを非表示（productsから削除）
+      for (const delJan of adjustDeletedJans) {
+        state.products = state.products.filter(x => x.JAN_CODE !== delJan);
+        if (sbClient) {
+          await sbClient.from('products').delete().eq('JAN_CODE', delJan);
+        }
+      }
+
+      for (const draft of adjustDraftList) {
+        const p = state.products.find(x => x.JAN_CODE === draft.JAN_CODE);
+        if (!p) continue;
+        p.KOSUU = Math.max(0, Number(draft.KOSUU || 0));
+        p.MIN_KOSUU = nextMinQty;
+        p.UPDATED_AT = updatedAt;
+        if (sbClient) {
+          await sbClient.from('products').update({
+            KOSUU: p.KOSUU,
+            MIN_KOSUU: nextMinQty,
+            UPDATED_AT: updatedAt
+          }).eq('JAN_CODE', draft.JAN_CODE);
+        }
+      }
+
+      closeAdjust();
+      renderAll();
+      showToast(`「${adjustTargetName}」の変更を保存しました`);
+    };
+
+    // ------------------------------------------
+    // 入庫・出庫・メモ
+    // ------------------------------------------
+    document.getElementById('in-jan').addEventListener('input', e => {
+      const jan = e.target.value.trim();
+      const found = state.products.find(p => p.JAN_CODE === jan);
+      if (found && !document.getElementById('in-name').value.trim()) {
+        document.getElementById('in-name').value = found.HINMEI;
+      }
+    });
+
+    document.getElementById('inbound-form').addEventListener('submit', async e => {
+      e.preventDefault();
+      const jan = document.getElementById('in-jan').value.trim();
+      const name = document.getElementById('in-name').value.trim();
+      const qty = Math.max(1, parseInt(document.getElementById('in-qty').value, 10) || 1);
+      const date = document.getElementById('in-date').value.replaceAll('-', '/');
+      const updated = nowStr();
+
+      state.inbound.unshift({ ID: Date.now(), DATE: date, JAN_CODE: jan, HINMEI: name, KOSUU: qty });
+      const existing = state.products.find(p => p.JAN_CODE === jan);
+      if (existing) {
+        existing.HINMEI = name;
+        existing.KOSUU = Number(existing.KOSUU || 0) + qty;
+        existing.UPDATED_AT = updated;
+        if (sbClient) {
+          await sbClient.from('products').update({ HINMEI: name, KOSUU: existing.KOSUU, UPDATED_AT: updated }).eq('JAN_CODE', jan);
+        }
+      } else {
+        const row = { JAN_CODE: jan, HINMEI: name, KOSUU: qty, MIN_KOSUU: 0, UPDATED_AT: updated };
+        state.products.push(row);
+        if (sbClient) await sbClient.from('products').insert(row);
+      }
+      if (sbClient) await sbClient.from('inbound').insert({ JAN_CODE: jan, HINMEI: name, KOSUU: qty, DATE: date });
+
+      e.target.reset();
+      document.getElementById('in-date').value = todayIso;
+      document.getElementById('in-qty').value = 1;
+      renderAll();
+      showToast(`「${name}」を ${qty} 個入庫しました`);
+    });
+
+    function updateOutInfo() {
+      const jan = document.getElementById('out-jan').value.trim();
+      const found = state.products.find(p => p.JAN_CODE === jan);
+      const el = document.getElementById('out-info');
+      if (found) {
+        el.textContent = `対象商品: ${found.HINMEI}（現在庫: ${found.KOSUU} 個）`;
+        el.className = 'text-xs mt-1 text-emerald-700 font-medium';
+      } else if (jan) {
+        el.textContent = '在庫マスタに未登録のJANコードです';
+        el.className = 'text-xs mt-1 text-red-500';
+      } else {
+        el.textContent = '';
+      }
+    }
+    document.getElementById('out-jan').addEventListener('input', updateOutInfo);
+
+    document.getElementById('outbound-form').addEventListener('submit', async e => {
+      e.preventDefault();
+      const jan = document.getElementById('out-jan').value.trim();
+      const qty = Math.max(1, parseInt(document.getElementById('out-qty').value, 10) || 1);
+      const date = document.getElementById('out-date').value.replaceAll('-', '/');
+      const existing = state.products.find(p => p.JAN_CODE === jan);
+      if (!existing) {
+        showToast('未登録のJANコードです', 'error');
+        return;
+      }
+      if (qty > Number(existing.KOSUU || 0)) {
+        showToast(`在庫不足です（現在庫: ${existing.KOSUU}個）`, 'error');
+        return;
+      }
+      existing.KOSUU = Number(existing.KOSUU || 0) - qty;
+      existing.UPDATED_AT = nowStr();
+      state.outbound.unshift({ ID: Date.now(), DATE: date, JAN_CODE: jan, HINMEI: existing.HINMEI, KOSUU: qty });
+      if (sbClient) {
+        await sbClient.from('outbound').insert({ JAN_CODE: jan, HINMEI: existing.HINMEI, KOSUU: qty, DATE: date });
+        await sbClient.from('products').update({ KOSUU: existing.KOSUU, UPDATED_AT: existing.UPDATED_AT }).eq('JAN_CODE', jan);
+      }
+
+      e.target.reset();
+      document.getElementById('out-date').value = todayIso;
+      document.getElementById('out-qty').value = 1;
+      updateOutInfo();
+      renderAll();
+      showToast(`「${existing.HINMEI}」を ${qty} 個出庫しました`);
+    });
+
+    window.copyLowToMemo = async (hinmei) => {
+      if (state.memos.some(m => !m.IS_DONE && String(m.ITEM_NAME) === hinmei)) return;
+      const newMemo = { ID: Date.now(), ITEM_NAME: hinmei, KOSUU: 1, NOTE: '', IS_DONE: 0, CREATED_AT: todayIso.replaceAll('-', '/') };
+      state.memos.unshift(newMemo);
+      if (sbClient) await sbClient.from('shopping_memo').insert({ ITEM_NAME: hinmei, KOSUU: 1, NOTE: '', IS_DONE: 0, CREATED_AT: newMemo.CREATED_AT });
+      renderAll();
+      showToast(`「${hinmei}」を買い物メモに追加しました`);
+    };
+
+    document.getElementById('memo-form').addEventListener('submit', async e => {
+      e.preventDefault();
+      const name = document.getElementById('memo-input').value.trim();
+      if (!name) return;
+      const newMemo = { ID: Date.now(), ITEM_NAME: name, KOSUU: 1, NOTE: '', IS_DONE: 0, CREATED_AT: todayIso.replaceAll('-', '/') };
+      state.memos.unshift(newMemo);
+      if (sbClient) await sbClient.from('shopping_memo').insert({ ITEM_NAME: name, KOSUU: 1, NOTE: '', IS_DONE: 0, CREATED_AT: newMemo.CREATED_AT });
+      e.target.reset();
+      renderAll();
+    });
+
+    window.toggleMemo = async (id) => {
+      const m = state.memos.find(x => x.ID === id);
+      if (!m) return;
+      m.IS_DONE = m.IS_DONE ? 0 : 1;
+      if (sbClient) await sbClient.from('shopping_memo').update({ IS_DONE: m.IS_DONE }).eq('ID', id);
+      renderAll();
+    };
+
+    window.deleteMemo = async (id) => {
+      state.memos = state.memos.filter(x => x.ID !== id);
+      if (sbClient) await sbClient.from('shopping_memo').delete().eq('ID', id);
+      renderAll();
+    };
+
+    // ------------------------------------------
+    // バーコードスキャナー
+    // ------------------------------------------
+    window.openScanner = (mode) => {
+      scanMode = mode;
+      document.getElementById('scanner-modal').classList.remove('hidden');
+      document.getElementById('scanner-status').textContent = 'カメラを起動中...';
+      if (typeof Html5Qrcode === 'undefined') {
+        document.getElementById('scanner-status').textContent = 'カメラライブラリを読み込めませんでした';
+        return;
+      }
+      html5Qr = new Html5Qrcode('qr-reader');
+      html5Qr.start(
+        { facingMode: 'environment' },
+        { fps: 10, qrbox: { width: 220, height: 120 } },
+        (decodedText) => {
+          applyScannedBarcode(decodedText);
+          closeScanner();
+        },
+        () => {}
+      ).catch(() => {
+        document.getElementById('scanner-status').textContent = 'カメラが利用できません（下のテストボタンをお使いください）';
+      });
+    };
+
+    window.closeScanner = () => {
+      document.getElementById('scanner-modal').classList.add('hidden');
+      if (html5Qr) {
+        const scanner = html5Qr;
+        html5Qr = null;
+        try {
+          const p = scanner.stop();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch (e) {
+          // 未起動時のstopエラーは無視
+        }
+      }
+    };
+
+    window.simulateBarcode = (jan) => {
+      applyScannedBarcode(jan);
+      closeScanner();
+    };
+
+    function applyScannedBarcode(jan) {
+      const found = state.products.find(p => p.JAN_CODE === jan);
+      if (scanMode === 'inbound') {
+        document.getElementById('in-jan').value = jan;
+        if (found) document.getElementById('in-name').value = found.HINMEI;
+      } else {
+        document.getElementById('out-jan').value = jan;
+        updateOutInfo();
+      }
+      showToast(`JANコード「${jan}」を読み取りました`);
+    }
+
+    // 初期描画
+    refreshDbBadge();
+    renderAll();
+  </script>
+</body>
+</html>
