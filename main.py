@@ -320,9 +320,9 @@ def main(page: ft.Page) -> None:
     status_badge = ft.Container(
         content=status_badge_text,
         bgcolor=ft.Colors.GREEN_600 if store.use_supabase else ft.Colors.BLUE_GREY_500,
-        padding=ft.padding.symmetric(horizontal=12, vertical=6),
+        padding=ft.Padding.symmetric(horizontal=12, vertical=6) if hasattr(ft, "Padding") else ft.padding.symmetric(horizontal=12, vertical=6),
         border_radius=14,
-        margin=ft.margin.only(right=12),
+        margin=ft.Margin.only(right=12) if hasattr(ft, "Margin") else ft.margin.only(right=12),
         ink=True,
     )
 
@@ -594,7 +594,7 @@ def main(page: ft.Page) -> None:
                         bgcolor=ft.Colors.WHITE,
                         border_radius=16,
                         padding=14,
-                        border=ft.border.all(1, ft.Colors.GREY_200),
+                        border=ft.Border.all(1, ft.Colors.GREY_200) if hasattr(ft, "Border") else ft.border.all(1, ft.Colors.GREY_200),
                         content=ft.Row(
                             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                             controls=[
