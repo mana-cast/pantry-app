@@ -1,4 +1,3 @@
-```python
 """
 Flet版 パントリー在庫管理アプリ (Android APK対応)
 - 在庫一覧 / 入庫 / 出庫 / 買い物リスト / 入出庫履歴
@@ -756,4 +755,3 @@ def main(page: ft.Page) -> None:
 
 if __name__ == "__main__":
     ft.app(target=main)
-```
