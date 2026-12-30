@@ -48,6 +48,10 @@ def save_local_settings(data: dict) -> None:
         pass
 
 
+# Flet 1.x では ElevatedButton が Button に名称変更されたための互換ヘルパー
+ElevatedBtn = getattr(ft, "Button", getattr(ft, "ElevatedButton", None))
+
+
 def create_supabase_client() -> Optional["Client"]:
     """URLとKEYが設定されていれば Supabase クライアントを返す。"""
     if not SUPABASE_AVAILABLE or not SUPABASE_URL.strip() or not SUPABASE_KEY.strip():
@@ -389,7 +393,7 @@ def main(page: ft.Page) -> None:
             actions=[
                 ft.TextButton("ローカルに戻す", on_click=disconnect_to_local),
                 ft.TextButton("閉じる", on_click=close_dlg),
-                ft.ElevatedButton(
+                ElevatedBtn(
                     "接続して保存",
                     bgcolor=ft.Colors.GREEN_600,
                     color=ft.Colors.WHITE,
@@ -581,7 +585,7 @@ def main(page: ft.Page) -> None:
                             ),
                             actions=[
                                 ft.TextButton("キャンセル", on_click=close_adj),
-                                ft.ElevatedButton("すべて保存", bgcolor=ft.Colors.GREEN_600, color=ft.Colors.WHITE, on_click=save_adj),
+                                ElevatedBtn("すべて保存", bgcolor=ft.Colors.GREEN_600, color=ft.Colors.WHITE, on_click=save_adj),
                             ],
                         )
                         page.overlay.append(dlg)
@@ -674,7 +678,7 @@ def main(page: ft.Page) -> None:
                 in_name,
                 in_qty,
                 in_date,
-                ft.ElevatedButton(
+                ElevatedBtn(
                     "入庫登録する",
                     icon=ft.Icons.ADD,
                     bgcolor=ft.Colors.GREEN_600,
@@ -736,7 +740,7 @@ def main(page: ft.Page) -> None:
                 out_info,
                 out_qty,
                 out_date,
-                ft.ElevatedButton(
+                ElevatedBtn(
                     "出庫（在庫から差し引く）",
                     icon=ft.Icons.REMOVE,
                     bgcolor=ft.Colors.ORANGE_600,
@@ -833,7 +837,7 @@ def main(page: ft.Page) -> None:
                 *low_controls,
                 ft.Divider(),
                 ft.Text("買い物メモ", weight=ft.FontWeight.BOLD),
-                ft.Row(controls=[memo_input, ft.ElevatedButton("追加", on_click=add_memo_click)]),
+                ft.Row(controls=[memo_input, ElevatedBtn("追加", on_click=add_memo_click)]),
                 *memo_controls,
             ],
         )
