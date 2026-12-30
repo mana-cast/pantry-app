@@ -9,6 +9,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 from typing import Optional
+import urllib.parse
 import flet as ft
 
 # Supabase 連携用ライブラリ（未インストールでもローカルモードで起動可能）
@@ -50,6 +51,42 @@ def save_local_settings(data: dict) -> None:
 
 # Flet 1.x では ElevatedButton が Button に名称変更されたための互換ヘルパー
 ElevatedBtn = getattr(ft, "Button", getattr(ft, "ElevatedButton", None))
+
+# WebView内で動かすバーコードスキャナーHTML (html5-qrcode)
+BARCODE_SCANNER_HTML = """<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <script src="https://unpkg.com/html5-qrcode"></script>
+  <style>
+    body { margin: 0; font-family: sans-serif; background: #111; color: #fff; text-align: center; }
+    #reader { width: 100%; max-width: 360px; margin: 12px auto; }
+    #msg { font-size: 13px; color: #d1d5db; padding: 8px; }
+  </style>
+</head>
+<body>
+  <div id="reader"></div>
+  <div id="msg">バーコードをかざしてください...</div>
+  <script>
+    const qr = new Html5Qrcode("reader");
+    qr.start(
+      { facingMode: "environment" },
+      { fps: 10, qrbox: { width: 220, height: 120 } },
+      (decodedText) => {
+        document.getElementById("msg").textContent = "読み取り成功: " + decodedText;
+        qr.stop().catch(() => {});
+        // 読み取ったJANコードをURLスキーム/タイトルでアプリ側へ通知
+        window.location.href = "pantry://scan?jan=" + encodeURIComponent(decodedText);
+      },
+      () => {}
+    ).catch((err) => {
+      document.getElementById("msg").textContent = "カメラを起動できませんでした: " + err;
+    });
+  </script>
+</body>
+</html>
+"""
 
 
 def create_supabase_client() -> Optional["Client"]:
@@ -415,6 +452,66 @@ def main(page: ft.Page) -> None:
     )
 
     # ------------------------------------------
+    # カメラ（WebView）バーコード読み取り共通ダイアログ
+    # ------------------------------------------
+    def open_camera_scanner(on_detected) -> None:
+        if not hasattr(ft, "WebView"):
+            show_snack("このビルド環境はWebViewカメラ非対応です。JANコードを手入力してください。", is_error=True)
+            return
+
+        data_url = "data:text/html;charset=utf-8," + urllib.parse.quote(BARCODE_SCANNER_HTML)
+        manual_jan = ft.TextField(label="読み取ったJANコード（自動/手入力）", border_radius=10)
+
+        def close_scan(_ev=None) -> None:
+            dlg.open = False
+            page.update()
+
+        def apply_jan(_ev=None) -> None:
+            val = (manual_jan.value or "").strip()
+            if not val:
+                show_snack("JANコードを入力またはスキャンしてください", is_error=True)
+                return
+            dlg.open = False
+            on_detected(val)
+            page.update()
+
+        def on_url_change(e) -> None:
+            url = str(getattr(e, "url", "") or getattr(e, "data", "") or "")
+            if url.startswith("pantry://scan?jan="):
+                jan_val = urllib.parse.unquote(url.split("jan=", 1)[1])
+                dlg.open = False
+                on_detected(jan_val)
+                page.update()
+
+        wv = ft.WebView(
+            url=data_url,
+            expand=True,
+            height=300,
+            on_url_change=on_url_change,
+        )
+
+        dlg = ft.AlertDialog(
+            modal=True,
+            title=ft.Text("📷 バーコードを読み取る"),
+            content=ft.Column(
+                tight=True,
+                spacing=8,
+                width=320,
+                controls=[
+                    ft.Container(content=wv, height=300, border_radius=12, bgcolor=ft.Colors.BLACK),
+                    manual_jan,
+                ],
+            ),
+            actions=[
+                ft.TextButton("閉じる", on_click=close_scan),
+                ElevatedBtn("このJANを反映", bgcolor=ft.Colors.GREEN_600, color=ft.Colors.WHITE, on_click=apply_jan),
+            ],
+        )
+        page.overlay.append(dlg)
+        dlg.open = True
+        page.update()
+
+    # ------------------------------------------
     # タブ1: 在庫一覧（品名単位でユニーク集計）
     # ------------------------------------------
     def build_inventory_view() -> ft.Control:
@@ -643,13 +740,18 @@ def main(page: ft.Page) -> None:
         in_qty = ft.TextField(label="入庫個数", value="1", keyboard_type=ft.KeyboardType.NUMBER, border_radius=12, bgcolor=ft.Colors.WHITE)
         in_date = ft.TextField(label="入庫日", value=store._today_str(), border_radius=12, bgcolor=ft.Colors.WHITE)
 
-        def on_jan_change(_e) -> None:
+        def on_jan_change(_e=None) -> None:
             found = store.find_product(in_jan.value or "")
             if found and not (in_name.value or "").strip():
                 in_name.value = str(found["HINMEI"])
                 page.update()
 
         in_jan.on_change = on_jan_change
+
+        def on_scan_inbound(jan_code: str) -> None:
+            in_jan.value = jan_code
+            on_jan_change()
+            show_snack(f"JANコード「{jan_code}」を読み取りました")
 
         def submit_inbound(_e) -> None:
             jan = (in_jan.value or "").strip()
@@ -674,6 +776,14 @@ def main(page: ft.Page) -> None:
             spacing=14,
             controls=[
                 ft.Text("📥 入庫（登録）", size=20, weight=ft.FontWeight.BOLD),
+                ElevatedBtn(
+                    "📷 カメラでJANコードを読み取る",
+                    bgcolor=ft.Colors.BLUE_GREY_800,
+                    color=ft.Colors.WHITE,
+                    height=44,
+                    width=float("inf"),
+                    on_click=lambda _: open_camera_scanner(on_scan_inbound),
+                ),
                 in_jan,
                 in_name,
                 in_qty,
@@ -699,7 +809,7 @@ def main(page: ft.Page) -> None:
         out_qty = ft.TextField(label="取り出す個数", value="1", keyboard_type=ft.KeyboardType.NUMBER, border_radius=12, bgcolor=ft.Colors.WHITE)
         out_date = ft.TextField(label="出庫日", value=store._today_str(), border_radius=12, bgcolor=ft.Colors.WHITE)
 
-        def on_jan_change(_e) -> None:
+        def on_jan_change(_e=None) -> None:
             found = store.find_product(out_jan.value or "")
             if found:
                 out_info.value = f"対象商品: {found['HINMEI']}（現在庫: {found['KOSUU']} 個）"
@@ -712,6 +822,11 @@ def main(page: ft.Page) -> None:
             page.update()
 
         out_jan.on_change = on_jan_change
+
+        def on_scan_outbound(jan_code: str) -> None:
+            out_jan.value = jan_code
+            on_jan_change()
+            show_snack(f"JANコード「{jan_code}」を読み取りました")
 
         def submit_outbound(_e) -> None:
             jan = (out_jan.value or "").strip()
@@ -736,6 +851,14 @@ def main(page: ft.Page) -> None:
             spacing=14,
             controls=[
                 ft.Text("📤 出庫（取り出し）", size=20, weight=ft.FontWeight.BOLD),
+                ElevatedBtn(
+                    "📷 カメラでJANコードを読み取る",
+                    bgcolor=ft.Colors.BLUE_GREY_800,
+                    color=ft.Colors.WHITE,
+                    height=44,
+                    width=float("inf"),
+                    on_click=lambda _: open_camera_scanner(on_scan_outbound),
+                ),
                 out_jan,
                 out_info,
                 out_qty,
