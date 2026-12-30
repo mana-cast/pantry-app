@@ -1,7 +1,7 @@
 """
 Flet版 パントリー在庫管理アプリ (Android APK対応)
 - 在庫一覧 / 入庫 / 出庫 / 買い物リスト / 入出庫履歴
-- 誤操作防止の「数量調整」専用ダイアログ付き
+- 誤操作防止の「数量調整」専用ダイアログ付き（複数JAN個別調整対応）
 - SUPABASE_URL / SUPABASE_KEY を設定するだけで Supabase クラウドDB と連携
 """
 
@@ -79,7 +79,6 @@ class PantryStore:
             return False, "supabase ライブラリがインストールされていません。"
         try:
             client = create_client(clean_url, clean_key)
-            # 接続テスト（productsテーブルを1件だけ取得してみる）
             client.table("products").select("JAN_CODE").limit(1).execute()
             self.sb = client
             self.use_supabase = True
@@ -184,19 +183,29 @@ class PantryStore:
         product["UPDATED_AT"] = now_s
         return True, f"「{name}」を {qty} 個出庫しました（残り: {new_qty}個）。"
 
-    def update_quantity(self, jan_code: str, new_qty: int) -> None:
+    def update_quantity(self, jan_code: str, new_qty: int, new_min_qty: Optional[int] = None) -> None:
         qty = max(0, int(new_qty))
         now_s = self._now_str()
+        update_data = {"KOSUU": qty, "UPDATED_AT": now_s}
+        if new_min_qty is not None:
+            # -1 は「買い物リストに自動表示しない」
+            update_data["MIN_KOSUU"] = -1 if int(new_min_qty) < 0 else int(new_min_qty)
         if self.use_supabase and self.sb:
-            self.sb.table("products").update({
-                "KOSUU": qty,
-                "UPDATED_AT": now_s,
-            }).eq("JAN_CODE", jan_code).execute()
+            self.sb.table("products").update(update_data).eq("JAN_CODE", jan_code).execute()
             return
         product = self.find_product(jan_code)
         if product:
             product["KOSUU"] = qty
+            if new_min_qty is not None:
+                product["MIN_KOSUU"] = update_data["MIN_KOSUU"]
             product["UPDATED_AT"] = now_s
+
+    def delete_product(self, jan_code: str) -> None:
+        """在庫0のJANコードを非表示（productsテーブルから削除）にする。"""
+        if self.use_supabase and self.sb:
+            self.sb.table("products").delete().eq("JAN_CODE", jan_code).execute()
+            return
+        self.products = [p for p in self.products if str(p.get("JAN_CODE", "")) != jan_code]
 
     def get_inbound(self) -> list[dict]:
         if self.use_supabase and self.sb:
@@ -262,7 +271,6 @@ def main(page: ft.Page) -> None:
     current_tab = 0
     content_area = ft.Container(expand=True, padding=16)
 
-    # 端末内に保存されている Supabase 設定があれば自動復元
     saved_url = page.client_storage.get("supabase_url") or SUPABASE_URL
     saved_key = page.client_storage.get("supabase_key") or SUPABASE_KEY
     if saved_url and saved_key and not store.use_supabase:
@@ -277,7 +285,6 @@ def main(page: ft.Page) -> None:
         snack.open = True
         page.update()
 
-    # 右上の接続モードバッジ（タップで設定画面を開く）
     status_badge_text = ft.Text(
         "Supabase" if store.use_supabase else "ローカル",
         size=11,
@@ -379,105 +386,224 @@ def main(page: ft.Page) -> None:
     )
 
     # ------------------------------------------
-    # カメラスキャン ダイアログ（リアルタイム読み取り用WebView）
+    # タブ1: 在庫一覧（品名単位でユニーク集計）
     # ------------------------------------------
-    def open_scanner_dialog(on_scanned) -> None:
-        scanner_html = """
-<!DOCTYPE html>
-<html lang="ja">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <script src="https://unpkg.com/html5-qrcode"></script>
-  <style>
-    body { margin: 0; font-family: sans-serif; background: #111; color: #fff; text-align: center; }
-    #reader { width: 100%; max-width: 360px; margin: 12px auto; }
-    #result { padding: 8px; font-size: 14px; color: #4ade80; }
-  </style>
-</head>
-<body>
-  <div id="reader"></div>
-  <div id="result">バーコードを枠内にかざしてください...</div>
-  <script>
-    const html5QrCode = new Html5Qrcode("reader");
-    html5QrCode.start(
-      { facingMode: "environment" },
-      { fps: 10, qrbox: { width: 250, height: 120 } },
-      (decodedText) => {
-        document.getElementById("result").textContent = "読み取り完了: " + decodedText;
-        html5QrCode.stop();
-        // Flet側へ値を返すフック（実機WebView用）
-        if (window.flutter_inappwebview) {
-          window.flutter_inappwebview.callHandler("onBarcode", decodedText);
-        }
-      },
-      () => {}
-    ).catch(err => {
-      document.getElementById("result").textContent = "カメラ起動エラー: " + err;
-    });
-  </script>
-</body>
-</html>
-"""
-        manual_jan = ft.TextField(label="読み取り結果 / 手動入力", border_radius=10)
-
-        def close_dlg(_e=None) -> None:
-            dlg.open = False
-            page.update()
-
-        def apply_jan(jan_text: str) -> None:
-            code = jan_text.strip()
-            if code:
-                on_scanned(code)
-            dlg.open = False
-            page.update()
-
-        # WebViewが使える環境ではリアルタイムスキャナーを埋め込む
-        scanner_body: ft.Control
-        if hasattr(ft, "WebView"):
-            scanner_body = ft.Column(
-                tight=True,
-                spacing=8,
-                controls=[
-                    ft.Container(
-                        height=260,
-                        border_radius=12,
-                        clip_behavior=ft.ClipBehavior.HARD_EDGE,
-                        content=ft.WebView(url="data:text/html;charset=utf-8," + scanner_html),
-                    ),
-                    ft.Text("読み取れない場合は下に直接入力してください", size=11, color=ft.Colors.GREY_600),
-                    manual_jan,
-                ],
-            )
-        else:
-            scanner_body = ft.Column(
-                tight=True,
-                spacing=8,
-                controls=[
-                    ft.Text("この環境ではWebViewが利用できません。テスト用ボタンまたは手入力で確認できます。", size=12, color=ft.Colors.GREY_700),
-                    ft.Row(
-                        wrap=True,
-                        controls=[
-                            ft.OutlinedButton("🍜 カップ麺", on_click=lambda _: apply_jan("4902105281772")),
-                            ft.OutlinedButton("🍪 ちびさく", on_click=lambda _: apply_jan("4902757137403")),
-                        ],
-                    ),
-                    manual_jan,
-                ],
-            )
-
-        dlg = ft.AlertDialog(
-            modal=True,
-            title=ft.Text("📷 バーコードスキャン"),
-            content=scanner_body,
-            actions=[
-                ft.TextButton("閉じる", on_click=close_dlg),
-                ft.ElevatedButton("反映", bgcolor=ft.Colors.GREEN_600, color=ft.Colors.WHITE, on_click=lambda _: apply_jan(manual_jan.value or "")),
-            ],
+    def build_inventory_view() -> ft.Control:
+        search_field = ft.TextField(
+            hint_text="🔍 品名・JANコードで検索",
+            border_radius=12,
+            bgcolor=ft.Colors.WHITE,
         )
-        page.overlay.append(dlg)
-        dlg.open = True
-        page.update()
+        list_col = ft.Column(spacing=10)
+
+        def refresh_list(_e=None) -> None:
+            q = (search_field.value or "").strip().lower()
+            products = store.get_products()
+            filtered = [
+                p for p in products
+                if q in str(p.get("HINMEI", "")).lower() or q in str(p.get("JAN_CODE", ""))
+            ]
+
+            grouped: dict[str, dict] = {}
+            for p in filtered:
+                name = str(p.get("HINMEI", ""))
+                p_min = int(p.get("MIN_KOSUU", 0) or 0)
+                if name not in grouped:
+                    grouped[name] = {
+                        "HINMEI": name,
+                        "TOTAL_QTY": 0,
+                        "MIN_KOSUU": p_min,
+                        "ITEMS": [],
+                    }
+                grouped[name]["TOTAL_QTY"] += int(p.get("KOSUU", 0))
+                if p_min < 0 or grouped[name]["MIN_KOSUU"] < 0:
+                    grouped[name]["MIN_KOSUU"] = -1
+                else:
+                    grouped[name]["MIN_KOSUU"] = max(grouped[name]["MIN_KOSUU"], p_min)
+                grouped[name]["ITEMS"].append(p)
+
+            list_col.controls.clear()
+            for g in grouped.values():
+                is_ignored = g["MIN_KOSUU"] < 0
+                is_low = (not is_ignored) and g["TOTAL_QTY"] <= g["MIN_KOSUU"]
+                jan_label = f"JAN: {len(g['ITEMS'])}種類" if len(g["ITEMS"]) > 1 else str(g["ITEMS"][0].get("JAN_CODE", ""))
+                min_badge = "自動通知: OFF" if is_ignored else f"基準: {g['MIN_KOSUU']}以下"
+
+                def make_adjust_handler(target_name: str, target_items: list[dict], current_min_qty: int):
+                    def open_adj(_ev) -> None:
+                        is_ign = current_min_qty < 0
+                        jan_fields: list[tuple[str, ft.TextField]] = []
+                        jan_rows_col = ft.Column(spacing=6, tight=True)
+                        deleted_jans: list[str] = []
+                        draft_items = [{"JAN_CODE": str(it.get("JAN_CODE", "")), "KOSUU": int(it.get("KOSUU", 0))} for it in target_items]
+
+                        def render_jan_rows() -> None:
+                            jan_fields.clear()
+                            jan_rows_col.controls.clear()
+                            for item in list(draft_items):
+                                jcode = item["JAN_CODE"]
+                                jqty = item["KOSUU"]
+                                q_field = ft.TextField(
+                                    value=str(jqty),
+                                    width=56,
+                                    text_align=ft.TextAlign.CENTER,
+                                    keyboard_type=ft.KeyboardType.NUMBER,
+                                    border_radius=8,
+                                    dense=True,
+                                )
+                                jan_fields.append((jcode, q_field))
+
+                                def make_step(item_ref: dict, delta: int):
+                                    def _step(_ev2) -> None:
+                                        item_ref["KOSUU"] = max(0, int(item_ref["KOSUU"]) + delta)
+                                        render_jan_rows()
+                                        page.update()
+                                    return _step
+
+                                def make_remove(item_ref: dict):
+                                    def _remove(_ev2) -> None:
+                                        if int(item_ref["KOSUU"]) > 0:
+                                            return
+                                        deleted_jans.append(item_ref["JAN_CODE"])
+                                        draft_items.remove(item_ref)
+                                        render_jan_rows()
+                                        page.update()
+                                    return _remove
+
+                                remove_btn = (
+                                    ft.IconButton(
+                                        ft.Icons.CLOSE,
+                                        icon_size=18,
+                                        icon_color=ft.Colors.RED_500,
+                                        tooltip="在庫0のJANコードを非表示にする",
+                                        on_click=make_remove(item),
+                                    )
+                                    if jqty == 0
+                                    else ft.Container(width=34)
+                                )
+
+                                jan_rows_col.controls.append(
+                                    ft.Row(
+                                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                        controls=[
+                                            remove_btn,
+                                            ft.Text(jcode, size=11, color=ft.Colors.GREY_700, expand=True),
+                                            ft.IconButton(ft.Icons.REMOVE_CIRCLE_OUTLINE, icon_size=20, on_click=make_step(item, -1)),
+                                            q_field,
+                                            ft.IconButton(ft.Icons.ADD_CIRCLE_OUTLINE, icon_size=20, on_click=make_step(item, 1)),
+                                        ],
+                                    )
+                                )
+
+                        render_jan_rows()
+
+                        min_qty_field = ft.TextField(
+                            label="基準在庫（品名全体の合計）",
+                            value="0" if is_ign else str(current_min_qty),
+                            keyboard_type=ft.KeyboardType.NUMBER,
+                            border_radius=10,
+                            disabled=is_ign,
+                        )
+                        ignore_cb = ft.Checkbox(
+                            label="買い物リストに自動表示しない（通知OFF）",
+                            value=is_ign,
+                        )
+
+                        def on_ignore_change(_ev2) -> None:
+                            min_qty_field.disabled = bool(ignore_cb.value)
+                            page.update()
+
+                        ignore_cb.on_change = on_ignore_change
+
+                        def save_adj(_ev2) -> None:
+                            try:
+                                next_min_qty = -1 if ignore_cb.value else max(0, int(min_qty_field.value or "0"))
+                                updates = [(jc, max(0, int(qf.value or "0"))) for jc, qf in jan_fields]
+                            except ValueError:
+                                show_snack("有効な数値を入力してください", is_error=True)
+                                return
+
+                            for dj in deleted_jans:
+                                store.delete_product(dj)
+
+                            for jc, nq in updates:
+                                store.update_quantity(jc, nq, next_min_qty)
+
+                            dlg.open = False
+                            refresh_list()
+                            total = sum(nq for _, nq in updates)
+                            msg = f"「{target_name}」を保存しました（合計: {total}個 / 通知OFF）" if ignore_cb.value else f"「{target_name}」を保存しました（合計: {total}個 / 基準: {next_min_qty}）"
+                            show_snack(msg)
+
+                        def close_adj(_ev2) -> None:
+                            dlg.open = False
+                            page.update()
+
+                        dlg = ft.AlertDialog(
+                            modal=True,
+                            title=ft.Text(f"✏️ {target_name} の数量調整"),
+                            content=ft.Column(
+                                tight=True,
+                                scroll=ft.ScrollMode.AUTO,
+                                spacing=8,
+                                controls=[
+                                    ft.Text("JANコードごとに個数を調整できます（在庫0は✕で非表示）", size=11, color=ft.Colors.GREY_600),
+                                    jan_rows_col,
+                                    ft.Divider(),
+                                    min_qty_field,
+                                    ignore_cb,
+                                ],
+                            ),
+                            actions=[
+                                ft.TextButton("キャンセル", on_click=close_adj),
+                                ft.ElevatedButton("すべて保存", bgcolor=ft.Colors.GREEN_600, color=ft.Colors.WHITE, on_click=save_adj),
+                            ],
+                        )
+                        page.overlay.append(dlg)
+                        dlg.open = True
+                        page.update()
+                    return open_adj
+
+                list_col.controls.append(
+                    ft.Container(
+                        bgcolor=ft.Colors.WHITE,
+                        border_radius=16,
+                        padding=14,
+                        border=ft.border.all(1, ft.Colors.GREY_200),
+                        content=ft.Row(
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            controls=[
+                                ft.Column(
+                                    spacing=2,
+                                    expand=True,
+                                    controls=[
+                                        ft.Text(g["HINMEI"], size=16, weight=ft.FontWeight.BOLD),
+                                        ft.Text(jan_label, size=11, color=ft.Colors.GREY_600),
+                                        ft.Text(
+                                            f"在庫: {g['TOTAL_QTY']} 個（{min_badge}）",
+                                            size=14,
+                                            weight=ft.FontWeight.BOLD,
+                                            color=ft.Colors.RED_600 if is_low else ft.Colors.GREEN_700,
+                                        ),
+                                    ],
+                                ),
+                                ft.OutlinedButton(
+                                    "数量調整",
+                                    on_click=make_adjust_handler(g["HINMEI"], g["ITEMS"], g["MIN_KOSUU"]),
+                                ),
+                            ],
+                        ),
+                    )
+                )
+            page.update()
+
+        search_field.on_change = refresh_list
+        refresh_list()
+        return ft.Column(
+            scroll=ft.ScrollMode.AUTO,
+            spacing=12,
+            controls=[search_field, list_col],
+        )
 
     # ------------------------------------------
     # タブ2: 入庫（登録）
@@ -495,11 +621,6 @@ def main(page: ft.Page) -> None:
                 page.update()
 
         in_jan.on_change = on_jan_change
-
-        def on_scanned_inbound(code: str) -> None:
-            in_jan.value = code
-            on_jan_change(None)
-            show_snack(f"JANコード「{code}」を反映しました")
 
         def submit_inbound(_e) -> None:
             jan = (in_jan.value or "").strip()
@@ -524,15 +645,6 @@ def main(page: ft.Page) -> None:
             spacing=14,
             controls=[
                 ft.Text("📥 入庫（登録）", size=20, weight=ft.FontWeight.BOLD),
-                ft.ElevatedButton(
-                    "📷 カメラでスキャン",
-                    icon=ft.Icons.QR_CODE_SCANNER,
-                    bgcolor=ft.Colors.BLUE_GREY_800,
-                    color=ft.Colors.WHITE,
-                    height=44,
-                    width=float("inf"),
-                    on_click=lambda _: open_scanner_dialog(on_scanned_inbound),
-                ),
                 in_jan,
                 in_name,
                 in_qty,
@@ -572,11 +684,6 @@ def main(page: ft.Page) -> None:
 
         out_jan.on_change = on_jan_change
 
-        def on_scanned_outbound(code: str) -> None:
-            out_jan.value = code
-            on_jan_change(None)
-            show_snack(f"JANコード「{code}」を反映しました")
-
         def submit_outbound(_e) -> None:
             jan = (out_jan.value or "").strip()
             if not jan:
@@ -600,15 +707,6 @@ def main(page: ft.Page) -> None:
             spacing=14,
             controls=[
                 ft.Text("📤 出庫（取り出し）", size=20, weight=ft.FontWeight.BOLD),
-                ft.ElevatedButton(
-                    "📷 カメラでスキャン",
-                    icon=ft.Icons.QR_CODE_SCANNER,
-                    bgcolor=ft.Colors.BLUE_GREY_800,
-                    color=ft.Colors.WHITE,
-                    height=44,
-                    width=float("inf"),
-                    on_click=lambda _: open_scanner_dialog(on_scanned_outbound),
-                ),
                 out_jan,
                 out_info,
                 out_qty,
@@ -629,8 +727,23 @@ def main(page: ft.Page) -> None:
     # タブ4: 買い物リスト
     # ------------------------------------------
     def build_shopping_view() -> ft.Control:
-        low_items = [p for p in store.get_products() if int(p["KOSUU"]) <= int(p.get("MIN_KOSUU", 0))]
+        grouped: dict[str, dict] = {}
+        for p in store.get_products():
+            name = str(p.get("HINMEI", ""))
+            p_min = int(p.get("MIN_KOSUU", 0) or 0)
+            if name not in grouped:
+                grouped[name] = {"HINMEI": name, "TOTAL_QTY": 0, "MIN_KOSUU": p_min}
+            grouped[name]["TOTAL_QTY"] += int(p.get("KOSUU", 0))
+            if p_min < 0 or grouped[name]["MIN_KOSUU"] < 0:
+                grouped[name]["MIN_KOSUU"] = -1
+            else:
+                grouped[name]["MIN_KOSUU"] = max(grouped[name]["MIN_KOSUU"], p_min)
+
+        # MIN_KOSUU が -1（自動表示OFF）の商品は除外
+        low_items = [g for g in grouped.values() if g["MIN_KOSUU"] >= 0 and g["TOTAL_QTY"] <= g["MIN_KOSUU"]]
         memo_input = ft.TextField(label="買いたいもの", expand=True, border_radius=12, bgcolor=ft.Colors.WHITE)
+        current_memos = store.get_memos()
+        active_memo_names = {str(m["ITEM_NAME"]) for m in current_memos if not bool(m.get("IS_DONE", 0))}
 
         def add_memo_click(_e) -> None:
             name = (memo_input.value or "").strip()
@@ -640,21 +753,33 @@ def main(page: ft.Page) -> None:
             memo_input.value = ""
             render_tab()
 
+        def make_copy_handler(item_name: str):
+            def _copy(_e) -> None:
+                store.add_memo(item_name, 1)
+                show_snack(f"「{item_name}」を買い物メモに追加しました")
+                render_tab()
+            return _copy
+
         low_controls = (
             [
                 ft.ListTile(
                     leading=ft.Icon(ft.Icons.WARNING_AMBER, color=ft.Colors.RED_600),
-                    title=ft.Text(str(p["HINMEI"]), weight=ft.FontWeight.BOLD),
-                    subtitle=ft.Text(f"残り {p['KOSUU']} 個"),
+                    title=ft.Text(str(g["HINMEI"]), weight=ft.FontWeight.BOLD),
+                    subtitle=ft.Text(f"残り {g['TOTAL_QTY']} 個 / 基準 {g['MIN_KOSUU']}"),
+                    trailing=(
+                        ft.Text("追加済", size=12, color=ft.Colors.GREY_500)
+                        if str(g["HINMEI"]) in active_memo_names
+                        else ft.OutlinedButton("＋ メモに追加", on_click=make_copy_handler(str(g["HINMEI"])))
+                    ),
                 )
-                for p in low_items
+                for g in low_items
             ]
             if low_items
             else [ft.Text("現在、補充が必要な在庫切れ商品はありません 🎉", color=ft.Colors.GREEN_700)]
         )
 
         memo_controls = []
-        for m in store.get_memos():
+        for m in current_memos:
             done = bool(m.get("IS_DONE", 0))
             memo_controls.append(
                 ft.Row(
