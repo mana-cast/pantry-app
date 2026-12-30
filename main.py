@@ -6,6 +6,8 @@ Flet版 パントリー在庫管理アプリ (Android APK対応)
 """
 
 from datetime import datetime
+import json
+from pathlib import Path
 from typing import Optional
 import flet as ft
 
@@ -22,6 +24,28 @@ except Exception:
 # ==========================================
 SUPABASE_URL = ""  # 例: "https://yutlblyrbtakxptllxkb.supabase.co"
 SUPABASE_KEY = ""  # 例: "eyJhbGciOiJIUzI1NiIsInR5cCI6..."
+
+
+# ==========================================
+# 端末内設定保存ヘルパー（Flet 0.x / 1.x 両対応）
+# ==========================================
+SETTINGS_FILE = Path.home() / ".pantry_app_settings.json"
+
+
+def load_local_settings() -> dict:
+    try:
+        if SETTINGS_FILE.exists():
+            return json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return {}
+
+
+def save_local_settings(data: dict) -> None:
+    try:
+        SETTINGS_FILE.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
 
 
 def create_supabase_client() -> Optional["Client"]:
@@ -271,8 +295,10 @@ def main(page: ft.Page) -> None:
     current_tab = 0
     content_area = ft.Container(expand=True, padding=16)
 
-    saved_url = page.client_storage.get("supabase_url") or SUPABASE_URL
-    saved_key = page.client_storage.get("supabase_key") or SUPABASE_KEY
+    # Flet 1.x 対応: client_storage を使わずにローカルJSONファイルから読み込み
+    local_cfg = load_local_settings()
+    saved_url = local_cfg.get("supabase_url") or SUPABASE_URL
+    saved_key = local_cfg.get("supabase_key") or SUPABASE_KEY
     if saved_url and saved_key and not store.use_supabase:
         store.configure_supabase(str(saved_url), str(saved_key))
 
@@ -286,7 +312,7 @@ def main(page: ft.Page) -> None:
         page.update()
 
     status_badge_text = ft.Text(
-        "Supabase" if store.use_supabase else "ローカル",
+        "⚡ Supabase" if store.use_supabase else "💻 ローカル",
         size=11,
         color=ft.Colors.WHITE,
         weight=ft.FontWeight.BOLD,
@@ -305,8 +331,9 @@ def main(page: ft.Page) -> None:
         status_badge.bgcolor = ft.Colors.GREEN_600 if store.use_supabase else ft.Colors.BLUE_GREY_500
 
     def open_supabase_settings(_e=None) -> None:
-        cur_url = page.client_storage.get("supabase_url") or SUPABASE_URL
-        cur_key = page.client_storage.get("supabase_key") or SUPABASE_KEY
+        cfg = load_local_settings()
+        cur_url = cfg.get("supabase_url") or SUPABASE_URL
+        cur_key = cfg.get("supabase_key") or SUPABASE_KEY
         url_field = ft.TextField(
             label="Project URL",
             hint_text="https://xxxx.supabase.co",
@@ -333,8 +360,7 @@ def main(page: ft.Page) -> None:
                 return
             ok, msg = store.configure_supabase(u, k)
             if ok:
-                page.client_storage.set("supabase_url", u)
-                page.client_storage.set("supabase_key", k)
+                save_local_settings({"supabase_url": u, "supabase_key": k})
                 refresh_status_badge()
                 dlg.open = False
                 render_tab()
@@ -342,8 +368,7 @@ def main(page: ft.Page) -> None:
 
         def disconnect_to_local(_ev) -> None:
             store.configure_supabase("", "")
-            page.client_storage.remove("supabase_url")
-            page.client_storage.remove("supabase_key")
+            save_local_settings({})
             refresh_status_badge()
             dlg.open = False
             render_tab()
@@ -879,4 +904,4 @@ def main(page: ft.Page) -> None:
 
 
 if __name__ == "__main__":
-       ft.run(main)
+    ft.run(main)
